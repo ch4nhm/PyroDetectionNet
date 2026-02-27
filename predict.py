@@ -6,24 +6,32 @@ from tensorflow.keras.preprocessing import image
 from models.model import ModelBuilder
 
 def predict_image(model, img_path, img_size=224):
+    """
+    对单张图片进行预测。
+    
+    Args:
+        model: 已加载的 Keras 模型。
+        img_path (str): 图片路径。
+        img_size (int): 图片尺寸。
+        
+    Returns:
+        tuple: (预测类别名称, 置信度)
+    """
+    # 1. 加载和预处理图片
     img = image.load_img(img_path, target_size=(img_size, img_size))
     x = image.img_to_array(img)
-    x = np.expand_dims(x, axis=0)
-    x = x / 255.0
+    x = np.expand_dims(x, axis=0) # 增加 batch 维度: (224, 224, 3) -> (1, 224, 224, 3)
+    x = x / 255.0 # 归一化
 
+    # 2. 模型推理
     preds = model.predict(x)
-    class_idx = np.argmax(preds[0])
-    confidence = preds[0][class_idx]
+    class_idx = np.argmax(preds[0]) # 获取概率最高的索引
+    confidence = preds[0][class_idx] # 获取置信度
     
-    classes = ['fire', 'normal', 'smoke'] # Note: Verify class order from training!
-    # Ideally, load class indices from a saved file (e.g., json) during training.
-    # For now, assuming alphabetical order which flow_from_directory/dataframe uses by default.
-    # fire, normal, smoke -> f, n, s. Alphabetical: fire, normal, smoke.
-    # Wait: f, n, s.
-    # fire: f
-    # normal: n
-    # smoke: s
-    # Alphabetical: fire, normal, smoke.
+    # 类别映射
+    # 注意: 这里的顺序必须与训练时 ImageDataGenerator 生成的 class_indices 一致
+    # 默认是按字母顺序排序: fire, normal, smoke
+    classes = ['fire', 'normal', 'smoke'] 
     
     predicted_class = classes[class_idx]
     return predicted_class, confidence
@@ -40,17 +48,17 @@ if __name__ == "__main__":
         print(f"Model not found at {args.model_path}")
         exit(1)
 
+    # 加载模型
     try:
         model = tf.keras.models.load_model(args.model_path)
     except:
-        # Fallback if custom objects or architecture definition needed
+        # 如果直接加载失败，尝试重建架构并加载权重
         print("Loading model weights into architecture...")
-        # Assuming EfficientNetB0 as default base if not specified in args (but args doesn't have base_model here)
-        # We should probably save architecture config or just try one.
-        # For simplicity, let's assume EfficientNetB0 as per default in train.py
+        # 假设使用的是默认的 efficientnetb0，如果训练时用了别的，这里需要修改或添加参数
         builder = ModelBuilder(input_shape=(args.img_size, args.img_size, 3), num_classes=3, base_model_name='efficientnetb0') 
         model = builder.build()
         model.load_weights(args.model_path)
 
+    # 执行预测
     label, conf = predict_image(model, args.image_path, args.img_size)
     print(f"Prediction: {label} ({conf:.2f})")

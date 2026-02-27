@@ -10,3 +10,4 @@ pillow>=9.2.0
 tqdm>=4.64.0
 onnx
 tf2onnx
+icrawler>=0.6.6
