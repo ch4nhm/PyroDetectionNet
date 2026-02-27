@@ -56,17 +56,27 @@ def main():
         (
             "fire", 
             ["fire", "forest fire", "building fire", "flame"], 
-            200
+            300 # 增加正样本数量
         ),
         (
             "smoke", 
             ["smoke", "black smoke", "white smoke", "factory smoke"], 
-            200
+            300 # 增加正样本数量
         ),
         (
             "normal", 
-            ["forest", "city street", "office", "nature landscape"], 
-            200
+            [
+                # 常规背景
+                "forest", "city street", "office", "nature landscape",
+                # 难例挖掘 (Hard Negative Mining)：容易混淆成火的红色/橙色物体
+                "red clothes person", "people wearing red jacket", 
+                "cherry blossoms", "pink flowers", 
+                "sunset", "red sunset sky", 
+                "red car", "red lanterns", "autumn leaves",
+                # 难例挖掘：容易混淆成烟的物体
+                "clouds", "foggy street", "mist", "steam"
+            ], 
+            600 # 大幅增加负样本数量，特别是难例
         )
     ]
 
