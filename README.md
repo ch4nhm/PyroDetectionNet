@@ -1,109 +1,115 @@
-# Fire and Smoke Detection Project
+# 烟火与烟雾检测项目
 
-This project implements a deep learning model for detecting fire and smoke in images. It uses TensorFlow/Keras and Transfer Learning (EfficientNetB0, MobileNetV2, or ResNet50).
+本项目实现了一个基于深度学习的图像识别模型，用于检测图像中的火焰和烟雾。项目采用 TensorFlow/Keras 框架，并利用迁移学习技术（支持 EfficientNetB0, MobileNetV2, 或 ResNet50）。
 
-## Project Structure
+## 项目结构
 
 ```
 D:\AIModel\
 ├── data/
-│   ├── dataset.py       # Data loading and augmentation pipeline
+│   ├── dataset.py       # 数据加载、预处理与增强管道
 ├── models/
-│   ├── model.py         # Model architecture definition
-├── checkpoints/         # Saved models and weights
-├── logs/                # TensorBoard logs
-├── train.py             # Training script
-├── evaluate.py          # Evaluation script
-├── predict.py           # Single image inference script
-├── api.py               # Flask API for inference
-├── requirements.txt     # Dependencies
-└── README.md            # Documentation
+│   ├── model.py         # 模型架构定义
+├── checkpoints/         # 存放保存的模型和权重
+├── logs/                # TensorBoard 日志
+├── utils/
+│   ├── download_images.py # 图片下载工具
+├── train.py             # 训练脚本
+├── evaluate.py          # 评估脚本
+├── predict.py           # 单张图片推理脚本
+├── api.py               # 基于 Flask 的推理 API
+├── requirements.txt     # 项目依赖
+└── README.md            # 项目文档
 ```
 
-## Installation
+## 安装说明
 
-1.  **Install dependencies**:
+1.  **安装依赖**：
     ```bash
     pip install -r requirements.txt
     ```
 
-## Data Preparation
+## 数据准备
 
-1.  Organize your dataset in `D:\AIModel\img` with the following structure:
+1.  请按照以下结构整理您的数据集到 `D:\AIModel\img` 目录：
     ```
     img/
-    ├── fire/
+    ├── fire/       # 火焰图片
     │   ├── image1.jpg
     │   ├── ...
-    ├── smoke/
+    ├── smoke/      # 烟雾图片
     │   ├── image1.jpg
     │   ├── ...
-    └── normal/
+    └── normal/     # 正常场景图片
         ├── image1.jpg
         ├── ...
     ```
-2.  The `data/dataset.py` script automatically handles splitting (80% train, 10% val, 10% test) and augmentation.
+    > **提示**: 您可以使用 `py utils/download_images.py` 自动下载训练数据。
 
-## Training
+2.  `data/dataset.py` 脚本会自动处理数据集划分（默认比例：80% 训练集, 10% 验证集, 10% 测试集）以及数据增强。
 
-### Start Training
-To train the model from scratch:
+## 训练流程
+
+### 开始训练
+从头开始训练模型（包含两个阶段：1. 训练顶层分类器 2. 微调基础模型，以获得更高精度）：
 ```bash
-python train.py --epochs 50 --batch_size 32 --base_model efficientnetb0
+python train.py --epochs 20 --fine_tune --fine_tune_epochs 20 --batch_size 32 --base_model efficientnetb0
 ```
 
-Arguments:
-- `--data_dir`: Path to image directory (default: `d:/AIModel/img`)
-- `--img_size`: Image size (default: 224)
-- `--epochs`: Number of epochs
-- `--batch_size`: Batch size
-- `--learning_rate`: Initial learning rate
-- `--base_model`: `efficientnetb0` (default), `resnet50`, or `mobilenetv2`
+参数说明：
+- `--data_dir`: 图片数据目录路径 (默认: `d:/AIModel/img`)
+- `--img_size`: 图片尺寸 (默认: 224)
+- `--epochs`: 第一阶段（顶层）训练轮数 (默认: 20)
+- `--fine_tune`: 开启微调模式 (默认: True)
+- `--fine_tune_epochs`: 第二阶段（微调）训练轮数 (默认: 20)
+- `--batch_size`: 批次大小
+- `--learning_rate`: 初始学习率
+- `--base_model`: 基础模型选择，可选 `efficientnetb0` (默认), `resnet50`, 或 `mobilenetv2`
 
-### Incremental Training / Resuming
-To continue training from the best checkpoint (e.g., after adding new images):
+### 增量训练 / 断点续训
+如果需要从最佳检查点继续训练（例如添加了新图片后）：
 ```bash
-python train.py --resume --epochs 20
+py train.py --resume --epochs 20
 ```
-This will load weights from `checkpoints/best_model.h5` and continue training.
+该命令会自动加载 `checkpoints/best_model.h5` 中的权重并继续训练。
 
-### Monitoring
-Monitor training progress with TensorBoard:
+### 训练监控
+使用 TensorBoard 监控训练进度：
 ```bash
 tensorboard --logdir logs
 ```
 
-## Evaluation
+## 模型评估
 
-To evaluate the model on the test set and generate metrics/plots:
+在测试集上评估模型并生成指标/图表：
 ```bash
-python evaluate.py --export_onnx
+py evaluate.py --export_onnx
 ```
-This will:
-- Calculate Accuracy, Loss.
-- Generate a Classification Report.
-- Save `confusion_matrix.png` and `roc_curve.png`.
-- Export the model to `checkpoints/model.onnx` if `--export_onnx` is used.
+该脚本将执行以下操作：
+- 计算准确率 (Accuracy) 和损失值 (Loss)。
+- 生成分类报告 (Classification Report)。
+- 保存混淆矩阵图表 (`confusion_matrix.png`) 和 ROC 曲线 (`roc_curve.png`)。
+- 如果使用了 `--export_onnx` 参数，会将模型导出为 `checkpoints/model.onnx`。
 
-## Inference
+## 推理与使用
 
-### Single Image Prediction
+### 单张图片预测
 ```bash
-python predict.py path/to/image.jpg
+py predict.py path/to/image.jpg
 ```
 
-### API Usage
-1.  Start the API server:
+### API 服务
+1.  启动 API 服务器：
     ```bash
-    python api.py
+    py api.py
     ```
-    The server runs on `http://localhost:5000`.
+    服务器将在 `http://localhost:5000` 运行。
 
-2.  Send a POST request to `/predict`:
+2.  发送 POST 请求进行预测：
     ```bash
     curl -X POST -F "file=@path/to/image.jpg" http://localhost:5000/predict
     ```
-    Response:
+    返回结果示例：
     ```json
     {
       "label": "fire",
@@ -111,8 +117,12 @@ python predict.py path/to/image.jpg
     }
     ```
 
-## Model Details
-- **Architecture**: Transfer Learning with GlobalAveragePooling, Dropout, and Dense layers.
-- **Classes**: Fire, Smoke, Normal.
-- **Optimization**: Adam optimizer, Categorical Crossentropy loss.
-- **Callbacks**: EarlyStopping, ModelCheckpoint, ReduceLROnPlateau.
+## 模型详情
+- **架构**: 基于迁移学习，后端添加了全局平均池化 (GlobalAveragePooling)、Dropout 层和全连接 (Dense) 层。
+- **类别**: Fire (火焰), Smoke (烟雾), Normal (正常)。
+- **优化器**: Adam。
+- **损失函数**: Categorical Crossentropy (多分类交叉熵)。
+- **回调函数**: 
+    - EarlyStopping (早停): 防止过拟合。
+    - ModelCheckpoint (模型检查点): 保存最佳模型。
+    - ReduceLROnPlateau (学习率衰减): 动态调整学习率。

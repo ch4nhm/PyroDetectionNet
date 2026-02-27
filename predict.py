@@ -15,7 +15,7 @@ def predict_image(model, img_path, img_size=224):
         img_size (int): 图片尺寸。
         
     Returns:
-        tuple: (预测类别名称, 置信度)
+        tuple: (预测类别名称, 置信度, 完整概率分布字典)
     """
     # 1. 加载和预处理图片
     img = image.load_img(img_path, target_size=(img_size, img_size))
@@ -25,16 +25,20 @@ def predict_image(model, img_path, img_size=224):
 
     # 2. 模型推理
     preds = model.predict(x)
-    class_idx = np.argmax(preds[0]) # 获取概率最高的索引
-    confidence = preds[0][class_idx] # 获取置信度
     
     # 类别映射
     # 注意: 这里的顺序必须与训练时 ImageDataGenerator 生成的 class_indices 一致
     # 默认是按字母顺序排序: fire, normal, smoke
     classes = ['fire', 'normal', 'smoke'] 
     
+    # 构建概率分布字典
+    prob_dict = {classes[i]: float(preds[0][i]) for i in range(len(classes))}
+    
+    class_idx = np.argmax(preds[0]) # 获取概率最高的索引
+    confidence = preds[0][class_idx] # 获取置信度
     predicted_class = classes[class_idx]
-    return predicted_class, confidence
+    
+    return predicted_class, confidence, prob_dict
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Predict Fire/Smoke from Image")
@@ -60,5 +64,13 @@ if __name__ == "__main__":
         model.load_weights(args.model_path)
 
     # 执行预测
-    label, conf = predict_image(model, args.image_path, args.img_size)
-    print(f"Prediction: {label} ({conf:.2f})")
+    label, conf, probs = predict_image(model, args.image_path, args.img_size)
+    
+    print(f"\nPrediction Result:")
+    print(f"------------------")
+    print(f"Predicted Class: {label}")
+    print(f"Confidence:      {conf:.4f}")
+    print(f"------------------")
+    print(f"All Probabilities:")
+    for cls, prob in probs.items():
+        print(f"  {cls}: {prob:.4f}")
