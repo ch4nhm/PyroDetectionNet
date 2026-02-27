@@ -1,16 +1,24 @@
-from flask import Flask, request, jsonify
+from flask import Flask, request, jsonify, send_from_directory, url_for
 import torch
 from torchvision import transforms
-from PIL import Image
+from PIL import Image, ImageDraw
 import io
 import os
 import numpy as np
+import uuid
 from models.model import FireSmokeModel
 
 app = Flask(__name__)
 model = None
 device = None
 IMG_SIZE = 224
+
+# Configuration for static files
+RESULT_FOLDER = os.path.join('static', 'results')
+if not os.path.exists(RESULT_FOLDER):
+    os.makedirs(RESULT_FOLDER)
+
+app.config['RESULT_FOLDER'] = RESULT_FOLDER
 
 def load_model():
     """
@@ -40,12 +48,12 @@ def load_model():
 
 def get_image_tiles(img, tile_grid=(2, 2)):
     """
-    Split image into tiles.
+    Split image into tiles and return tiles along with their coordinates.
     Args:
         img: PIL Image
         tile_grid: (rows, cols)
     Returns:
-        List of PIL Images (tiles) + the original image resized
+        List of tuples: (tile_image, (left, upper, right, lower))
     """
     tiles = []
     w, h = img.size
@@ -62,7 +70,7 @@ def get_image_tiles(img, tile_grid=(2, 2)):
             right = left + tile_w
             lower = upper + tile_h
             tile = img.crop((left, upper, right, lower))
-            tiles.append(tile)
+            tiles.append((tile, (left, upper, right, lower)))
             
     # Also add the center crop (to catch objects in the middle of grid lines)
     center_w = w // 2
@@ -77,14 +85,17 @@ def get_image_tiles(img, tile_grid=(2, 2)):
         right = center_w + half_tile_w
         lower = center_h + half_tile_h
         center_tile = img.crop((left, upper, right, lower))
-        tiles.append(center_tile)
+        tiles.append((center_tile, (left, upper, right, lower)))
         
     return tiles
 
 def preprocess_images_tiled(image_bytes):
     """
     Preprocess image bytes for model input using tiling strategy.
-    Returns batch of tensors.
+    Returns:
+        batch_tensor: Torch tensor of stacked images
+        original_image: PIL Image
+        coords: List of coordinates corresponding to each tile (None for full image)
     """
     try:
         image = Image.open(io.BytesIO(image_bytes)).convert('RGB')
@@ -97,20 +108,23 @@ def preprocess_images_tiled(image_bytes):
         
         # Always include full image
         images_to_process = [image]
+        coords_list = [None] # Full image has no specific crop coords relative to itself
         
         # Add tiles
-        tiles = get_image_tiles(image, tile_grid=(2, 2))
-        images_to_process.extend(tiles)
+        tiles_with_coords = get_image_tiles(image, tile_grid=(2, 2))
+        for tile, coord in tiles_with_coords:
+            images_to_process.append(tile)
+            coords_list.append(coord)
         
         tensors = []
         for img in images_to_process:
             tensors.append(transform(img))
             
-        return torch.stack(tensors)
+        return torch.stack(tensors), image, coords_list
         
     except Exception as e:
         print(f"Error processing image: {e}")
-        return None
+        return None, None, None
 
 @app.route("/predict", methods=["POST"])
 def predict():
@@ -121,7 +135,11 @@ def predict():
     Form-Data: file=<image_file>
     
     Returns:
-        JSON: {"label": "fire", "confidence": 0.98}
+        JSON: {
+            "label": "fire", 
+            "confidence": 0.98,
+            "image_url": "http://.../static/results/..."
+        }
     """
     global model, device
     
@@ -142,7 +160,7 @@ def predict():
         image_bytes = file.read()
         
         # Preprocess with tiling
-        input_tensor = preprocess_images_tiled(image_bytes)
+        input_tensor, original_image, coords_list = preprocess_images_tiled(image_bytes)
         if input_tensor is None:
             return jsonify({"error": "Invalid image file"}), 400
             
@@ -153,34 +171,91 @@ def predict():
             outputs = model(input_tensor)
             probs = torch.softmax(outputs, dim=1)
         
-        # Aggregate Results
+        # Aggregate Results and Draw Boxes
         classes = sorted(['fire', 'smoke', 'normal'])
         fire_idx = classes.index('fire')
         smoke_idx = classes.index('smoke')
         
         probs_np = probs.cpu().numpy() # Shape: (N_tiles, 3)
         
-        # Strategy: Max confidence trigger
-        best_fire_prob = probs_np[:, fire_idx].max()
-        best_smoke_prob = probs_np[:, smoke_idx].max()
+        draw = ImageDraw.Draw(original_image)
         
-        final_probs = probs_np[0] # Default to full image
+        # Strategy: Find single best bounding box
         
-        # Heuristic thresholding
-        if best_fire_prob > 0.5:
+        best_fire_conf = 0.0
+        best_fire_box = None
+        
+        best_smoke_conf = 0.0
+        best_smoke_box = None
+        
+        # Check tiles (start from index 1)
+        for i in range(1, len(probs_np)):
+            prob_fire = probs_np[i][fire_idx]
+            prob_smoke = probs_np[i][smoke_idx]
+            coord = coords_list[i]
+            
+            if prob_fire > best_fire_conf:
+                best_fire_conf = prob_fire
+                best_fire_box = coord
+            
+            if prob_smoke > best_smoke_conf:
+                best_smoke_conf = prob_smoke
+                best_smoke_box = coord
+                
+        # Also check full image (index 0)
+        full_fire_conf = probs_np[0][fire_idx]
+        full_smoke_conf = probs_np[0][smoke_idx]
+        
+        # Decide what to draw
+        # Priority: Fire > Smoke
+        
+        detected_box = None
+        box_color = None
+        
+        final_probs = probs_np[0] # Default to full image if nothing significant detected
+        
+        if best_fire_conf > 0.5:
+            # If tile confidence is good, use tile box
+            detected_box = best_fire_box
+            box_color = "red"
             tile_idx = probs_np[:, fire_idx].argmax()
             final_probs = probs_np[tile_idx]
-            print(f"DEBUG: Fire detected in tile {tile_idx} with prob {best_fire_prob:.4f}")
-        elif best_smoke_prob > 0.5:
+        elif full_fire_conf > 0.5:
+            # If no good tile but full image says fire, use full box
+            detected_box = (0, 0, original_image.width, original_image.height)
+            box_color = "red"
+            final_probs = probs_np[0]
+        elif best_smoke_conf > 0.5:
+            detected_box = best_smoke_box
+            box_color = "orange"
             tile_idx = probs_np[:, smoke_idx].argmax()
             final_probs = probs_np[tile_idx]
-            print(f"DEBUG: Smoke detected in tile {tile_idx} with prob {best_smoke_prob:.4f}")
+        elif full_smoke_conf > 0.5:
+            detected_box = (0, 0, original_image.width, original_image.height)
+            box_color = "orange"
+            final_probs = probs_np[0]
+            
+        if detected_box and box_color:
+            draw.rectangle(detected_box, outline=box_color, width=5)
+
+        # Save image to static folder
+        filename = f"{uuid.uuid4()}.jpg"
+        filepath = os.path.join(app.config['RESULT_FOLDER'], filename)
+        original_image.save(filepath, 'JPEG')
+        
+        # Generate URL
+        image_url = url_for('static', filename=f'results/{filename}', _external=True)
         
         class_idx = final_probs.argmax()
         confidence = float(final_probs[class_idx])
         label = classes[class_idx]
+        
+        return jsonify({
+            "label": label,
+            "confidence": confidence,
+            "image_url": image_url
+        })
 
-        return jsonify({"label": label, "confidence": confidence})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
