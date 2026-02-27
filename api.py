@@ -4,6 +4,7 @@ from torchvision import transforms
 from PIL import Image
 import io
 import os
+import numpy as np
 from models.model import FireSmokeModel
 
 app = Flask(__name__)
@@ -37,9 +38,53 @@ def load_model():
     except Exception as e:
         print(f"Error loading model: {e}")
 
-def preprocess_image(image_bytes):
+def get_image_tiles(img, tile_grid=(2, 2)):
     """
-    Preprocess image bytes for model input.
+    Split image into tiles.
+    Args:
+        img: PIL Image
+        tile_grid: (rows, cols)
+    Returns:
+        List of PIL Images (tiles) + the original image resized
+    """
+    tiles = []
+    w, h = img.size
+    rows, cols = tile_grid
+    
+    tile_w = w // cols
+    tile_h = h // rows
+    
+    # Add tiles
+    for i in range(rows):
+        for j in range(cols):
+            left = j * tile_w
+            upper = i * tile_h
+            right = left + tile_w
+            lower = upper + tile_h
+            tile = img.crop((left, upper, right, lower))
+            tiles.append(tile)
+            
+    # Also add the center crop (to catch objects in the middle of grid lines)
+    center_w = w // 2
+    center_h = h // 2
+    half_tile_w = tile_w // 2
+    half_tile_h = tile_h // 2
+    
+    # 5th tile: Center
+    if rows > 1 and cols > 1:
+        left = center_w - half_tile_w
+        upper = center_h - half_tile_h
+        right = center_w + half_tile_w
+        lower = center_h + half_tile_h
+        center_tile = img.crop((left, upper, right, lower))
+        tiles.append(center_tile)
+        
+    return tiles
+
+def preprocess_images_tiled(image_bytes):
+    """
+    Preprocess image bytes for model input using tiling strategy.
+    Returns batch of tensors.
     """
     try:
         image = Image.open(io.BytesIO(image_bytes)).convert('RGB')
@@ -50,8 +95,19 @@ def preprocess_image(image_bytes):
             transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
         ])
         
-        image_tensor = transform(image).unsqueeze(0) # Add batch dimension
-        return image_tensor
+        # Always include full image
+        images_to_process = [image]
+        
+        # Add tiles
+        tiles = get_image_tiles(image, tile_grid=(2, 2))
+        images_to_process.extend(tiles)
+        
+        tensors = []
+        for img in images_to_process:
+            tensors.append(transform(img))
+            
+        return torch.stack(tensors)
+        
     except Exception as e:
         print(f"Error processing image: {e}")
         return None
@@ -85,8 +141,8 @@ def predict():
         # Read image file
         image_bytes = file.read()
         
-        # Preprocess
-        input_tensor = preprocess_image(image_bytes)
+        # Preprocess with tiling
+        input_tensor = preprocess_images_tiled(image_bytes)
         if input_tensor is None:
             return jsonify({"error": "Invalid image file"}), 400
             
@@ -97,12 +153,31 @@ def predict():
             outputs = model(input_tensor)
             probs = torch.softmax(outputs, dim=1)
         
-        # Parse results
+        # Aggregate Results
         classes = sorted(['fire', 'smoke', 'normal'])
-        probs_np = probs.cpu().numpy()[0]
+        fire_idx = classes.index('fire')
+        smoke_idx = classes.index('smoke')
         
-        class_idx = probs_np.argmax()
-        confidence = float(probs_np[class_idx])
+        probs_np = probs.cpu().numpy() # Shape: (N_tiles, 3)
+        
+        # Strategy: Max confidence trigger
+        best_fire_prob = probs_np[:, fire_idx].max()
+        best_smoke_prob = probs_np[:, smoke_idx].max()
+        
+        final_probs = probs_np[0] # Default to full image
+        
+        # Heuristic thresholding
+        if best_fire_prob > 0.5:
+            tile_idx = probs_np[:, fire_idx].argmax()
+            final_probs = probs_np[tile_idx]
+            print(f"DEBUG: Fire detected in tile {tile_idx} with prob {best_fire_prob:.4f}")
+        elif best_smoke_prob > 0.5:
+            tile_idx = probs_np[:, smoke_idx].argmax()
+            final_probs = probs_np[tile_idx]
+            print(f"DEBUG: Smoke detected in tile {tile_idx} with prob {best_smoke_prob:.4f}")
+        
+        class_idx = final_probs.argmax()
+        confidence = float(final_probs[class_idx])
         label = classes[class_idx]
 
         return jsonify({"label": label, "confidence": confidence})
