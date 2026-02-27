@@ -1,69 +1,60 @@
-import tensorflow as tf
-from tensorflow.keras.applications import EfficientNetB0, ResNet50V2, MobileNetV2
-from tensorflow.keras.layers import Dense, GlobalAveragePooling2D, Dropout, BatchNormalization
-from tensorflow.keras.models import Model
+import torch
+import torch.nn as nn
+from torchvision import models
 
-class ModelBuilder:
-    def __init__(self, input_shape=(224, 224, 3), num_classes=3, base_model_name='efficientnetb0'):
-        self.input_shape = input_shape
-        self.num_classes = num_classes
+class FireSmokeModel(nn.Module):
+    def __init__(self, num_classes=3, base_model_name='efficientnetb0', pretrained=True):
+        super(FireSmokeModel, self).__init__()
         self.base_model_name = base_model_name.lower()
-
-    def build(self):
+        
         if self.base_model_name == 'efficientnetb0':
-            base_model = EfficientNetB0(weights='imagenet', include_top=False, input_shape=self.input_shape)
+            weights = models.EfficientNet_B0_Weights.DEFAULT if pretrained else None
+            self.base_model = models.efficientnet_b0(weights=weights)
+            in_features = self.base_model.classifier[1].in_features
+            # Replace classifier with Identity to get features
+            self.base_model.classifier = nn.Identity()
+            
         elif self.base_model_name == 'resnet50':
-            base_model = ResNet50V2(weights='imagenet', include_top=False, input_shape=self.input_shape)
+            weights = models.ResNet50_Weights.DEFAULT if pretrained else None
+            self.base_model = models.resnet50(weights=weights)
+            in_features = self.base_model.fc.in_features
+            # Replace fc with Identity
+            self.base_model.fc = nn.Identity()
+            
         elif self.base_model_name == 'mobilenetv2':
-            base_model = MobileNetV2(weights='imagenet', include_top=False, input_shape=self.input_shape)
+            weights = models.MobileNet_V2_Weights.DEFAULT if pretrained else None
+            self.base_model = models.mobilenet_v2(weights=weights)
+            in_features = self.base_model.classifier[1].in_features
+            # Replace classifier with Identity
+            self.base_model.classifier = nn.Identity()
         else:
             raise ValueError(f"Unsupported base model: {self.base_model_name}")
+            
+        # Custom head
+        self.classifier = nn.Sequential(
+            nn.BatchNorm1d(in_features),
+            nn.Dropout(0.5),
+            nn.Linear(in_features, 128),
+            nn.ReLU(),
+            nn.BatchNorm1d(128),
+            nn.Dropout(0.3),
+            nn.Linear(128, num_classes)
+        )
 
-        # Freeze the base model initially
-        base_model.trainable = False
-
-        # Make sure BatchNormalization layers are kept frozen during initial training to avoid destroying statistics
-        # But when base_model.trainable = False, its layers are recursively non-trainable, including BN.
-        # This is correct for transfer learning.
-
-        x = base_model.output
-        x = GlobalAveragePooling2D()(x)
-        x = BatchNormalization()(x)
-        x = Dropout(0.5)(x)  # Dropout to prevent overfitting
+    def forward(self, x):
+        # Base model output
+        x = self.base_model(x)
+        # Classifier output
+        x = self.classifier(x)
+        return x
         
-        # Add a dense layer
-        x = Dense(128, activation='relu')(x)
-        x = BatchNormalization()(x)
-        x = Dropout(0.3)(x)
-
-        predictions = Dense(self.num_classes, activation='softmax')(x)
-
-        model = Model(inputs=base_model.input, outputs=predictions)
-        
-        return model
-
-    @staticmethod
-    def unfreeze_base_model(model, num_layers=50):
+    def freeze_base_model(self):
+        for param in self.base_model.parameters():
+            param.requires_grad = False
+            
+    def unfreeze_base_model(self):
         """
-        Unfreeze the last n layers of the base model for fine-tuning.
+        Unfreeze all layers of the base model for fine-tuning.
         """
-        # Strategy:
-        # 1. Calculate the starting index for unfreezing
-        total_layers = len(model.layers)
-        unfreeze_start_index = total_layers - num_layers
-        if unfreeze_start_index < 0:
-            unfreeze_start_index = 0
-        
-        print(f"Fine-tuning: Unfreezing last {num_layers} layers (from index {unfreeze_start_index} of {total_layers})...")
-
-        for i, layer in enumerate(model.layers):
-            if i < unfreeze_start_index:
-                layer.trainable = False
-            else:
-                # Keep BatchNormalization layers frozen!
-                if isinstance(layer, BatchNormalization):
-                    layer.trainable = False
-                else:
-                    layer.trainable = True
-                    
-        return model
+        for param in self.base_model.parameters():
+            param.requires_grad = True

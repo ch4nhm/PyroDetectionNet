@@ -1,50 +1,64 @@
 import argparse
 import os
-import tensorflow as tf
-import numpy as np
-from tensorflow.keras.preprocessing import image
-from models.model import ModelBuilder
+import torch
+from torchvision import transforms
+from PIL import Image
+from models.model import FireSmokeModel
 
-def predict_image(model, img_path, img_size=224):
+def predict_image(model, img_path, img_size=224, device='cpu'):
     """
-    对单张图片进行预测。
+    Predict class for a single image.
     
     Args:
-        model: 已加载的 Keras 模型。
-        img_path (str): 图片路径。
-        img_size (int): 图片尺寸。
+        model: Loaded PyTorch model.
+        img_path (str): Path to image.
+        img_size (int): Image size.
+        device (str): 'cpu' or 'cuda'.
         
     Returns:
-        tuple: (预测类别名称, 置信度, 完整概率分布字典)
+        tuple: (Predicted Class, Confidence, Probability Dict)
     """
-    # 1. 加载和预处理图片
-    img = image.load_img(img_path, target_size=(img_size, img_size))
-    x = image.img_to_array(img)
-    x = np.expand_dims(x, axis=0) # 增加 batch 维度: (224, 224, 3) -> (1, 224, 224, 3)
-    # x = x / 255.0 # 移除归一化，EfficientNet 期望 [0, 255]
+    # 1. Load and Preprocess Image
+    try:
+        img = Image.open(img_path).convert('RGB')
+    except Exception as e:
+        print(f"Error loading image: {e}")
+        return None, 0.0, {}
 
-    # 2. 模型推理
-    preds = model.predict(x)
+    transform = transforms.Compose([
+        transforms.Resize((img_size, img_size)),
+        transforms.ToTensor(),
+        transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
+    ])
     
-    # 类别映射
-    # 注意: 这里的顺序必须与训练时 ImageDataGenerator 生成的 class_indices 一致
-    # 默认是按字母顺序排序: fire, normal, smoke
-    classes = ['fire', 'normal', 'smoke'] 
+    img_tensor = transform(img).unsqueeze(0).to(device) # Add batch dimension
     
-    # 构建概率分布字典
-    prob_dict = {classes[i]: float(preds[0][i]) for i in range(len(classes))}
+    # 2. Inference
+    model.eval()
+    with torch.no_grad():
+        outputs = model(img_tensor)
+        probs = torch.softmax(outputs, dim=1)
+        
+    # 3. Parse Results
+    # Classes must match the sorted order in dataset.py
+    classes = sorted(['fire', 'smoke', 'normal'])
     
-    class_idx = np.argmax(preds[0]) # 获取概率最高的索引
-    confidence = preds[0][class_idx] # 获取置信度
+    probs = probs.cpu().numpy()[0]
+    
+    prob_dict = {classes[i]: float(probs[i]) for i in range(len(classes))}
+    
+    class_idx = probs.argmax()
+    confidence = probs[class_idx]
     predicted_class = classes[class_idx]
     
     return predicted_class, confidence, prob_dict
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Predict Fire/Smoke from Image")
+    parser = argparse.ArgumentParser(description="Predict Fire/Smoke from Image (PyTorch)")
     parser.add_argument('image_path', type=str, help='Path to input image')
-    parser.add_argument('--model_path', type=str, default='checkpoints/best_model.h5', help='Path to model file')
+    parser.add_argument('--model_path', type=str, default='checkpoints/best_model.pth', help='Path to model file')
     parser.add_argument('--img_size', type=int, default=224, help='Image size')
+    parser.add_argument('--base_model', type=str, default='efficientnetb0', help='Base model name')
     
     args = parser.parse_args()
 
@@ -52,25 +66,28 @@ if __name__ == "__main__":
         print(f"Model not found at {args.model_path}")
         exit(1)
 
-    # 加载模型
-    try:
-        model = tf.keras.models.load_model(args.model_path)
-    except:
-        # 如果直接加载失败，尝试重建架构并加载权重
-        print("Loading model weights into architecture...")
-        # 假设使用的是默认的 efficientnetb0，如果训练时用了别的，这里需要修改或添加参数
-        builder = ModelBuilder(input_shape=(args.img_size, args.img_size, 3), num_classes=3, base_model_name='efficientnetb0') 
-        model = builder.build()
-        model.load_weights(args.model_path)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-    # 执行预测
-    label, conf, probs = predict_image(model, args.image_path, args.img_size)
+    # Load Model
+    print(f"Loading model from {args.model_path}...")
+    model = FireSmokeModel(num_classes=3, base_model_name=args.base_model, pretrained=False)
+    try:
+        model.load_state_dict(torch.load(args.model_path, map_location=device))
+    except Exception as e:
+        print(f"Failed to load model weights: {e}")
+        exit(1)
+        
+    model = model.to(device)
+
+    # Predict
+    label, conf, probs = predict_image(model, args.image_path, args.img_size, device)
     
-    print(f"\nPrediction Result:")
-    print(f"------------------")
-    print(f"Predicted Class: {label}")
-    print(f"Confidence:      {conf:.4f}")
-    print(f"------------------")
-    print(f"All Probabilities:")
-    for cls, prob in probs.items():
-        print(f"  {cls}: {prob:.4f}")
+    if label:
+        print(f"\nPrediction Result:")
+        print(f"------------------")
+        print(f"Predicted Class: {label}")
+        print(f"Confidence:      {conf:.4f}")
+        print(f"------------------")
+        print(f"All Probabilities:")
+        for cls, prob in probs.items():
+            print(f"  {cls}: {prob:.4f}")

@@ -1,15 +1,15 @@
-# 烟火与烟雾检测项目
+# 烟火与烟雾检测项目 (PyTorch)
 
-本项目实现了一个基于深度学习的图像识别模型，用于检测图像中的火焰和烟雾。项目采用 TensorFlow/Keras 框架，并利用迁移学习技术（支持 EfficientNetB0, MobileNetV2, 或 ResNet50）。
+本项目实现了一个基于深度学习的图像识别模型，用于检测图像中的火焰和烟雾。项目采用 PyTorch 框架，并利用迁移学习技术（支持 EfficientNetB0, MobileNetV2, 或 ResNet50）。
 
 ## 项目结构
 
 ```
 D:\AIModel\
 ├── data/
-│   ├── dataset.py       # 数据加载、预处理与增强管道
+│   ├── dataset.py       # 数据加载、预处理与增强管道 (PyTorch Dataset)
 ├── models/
-│   ├── model.py         # 模型架构定义
+│   ├── model.py         # 模型架构定义 (PyTorch Module)
 ├── checkpoints/         # 存放保存的模型和权重
 ├── logs/                # TensorBoard 日志
 ├── utils/
@@ -28,6 +28,7 @@ D:\AIModel\
     ```bash
     pip install -r requirements.txt
     ```
+    > 注意: 请根据您的 CUDA 版本安装对应的 PyTorch 版本。详情请访问 [pytorch.org](https://pytorch.org/)。
 
 ## 数据准备
 
@@ -71,7 +72,7 @@ python train.py --epochs 20 --fine_tune --fine_tune_epochs 20 --batch_size 32 --
 ```bash
 py train.py --resume --epochs 20
 ```
-该命令会自动加载 `checkpoints/best_model.h5` 中的权重并继续训练。
+该命令会自动加载 `checkpoints/best_model.pth` 中的权重并继续训练。
 
 ### 训练监控
 使用 TensorBoard 监控训练进度：
@@ -118,11 +119,14 @@ py predict.py path/to/image.jpg
     ```
 
 ## 模型详情
-- **架构**: 基于迁移学习，后端添加了全局平均池化 (GlobalAveragePooling)、Dropout 层和全连接 (Dense) 层。
+- **架构**: 基于迁移学习 (EfficientNet, ResNet, MobileNet)，后端添加了 BatchNorm, Dropout 层和全连接 (Linear) 层。
 - **类别**: Fire (火焰), Smoke (烟雾), Normal (正常)。
 - **优化器**: Adam。
-- **损失函数**: Categorical Crossentropy (多分类交叉熵)。
-- **回调函数**: 
+- **损失函数**: Cross Entropy Loss (交叉熵)。
+- **训练策略**: 
+    - 阶段一：冻结骨干网络，仅训练分类头。
+    - 阶段二：解冻骨干网络，使用较小学习率微调。
+- **回调**: 
     - EarlyStopping (早停): 防止过拟合。
-    - ModelCheckpoint (模型检查点): 保存最佳模型。
+    - Model Checkpointing (模型检查点): 保存最佳模型。
     - ReduceLROnPlateau (学习率衰减): 动态调整学习率。
