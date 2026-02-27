@@ -21,7 +21,7 @@ def predict_image(model, img_path, img_size=224):
     img = image.load_img(img_path, target_size=(img_size, img_size))
     x = image.img_to_array(img)
     x = np.expand_dims(x, axis=0) # 增加 batch 维度: (224, 224, 3) -> (1, 224, 224, 3)
-    x = x / 255.0 # 归一化
+    # x = x / 255.0 # 移除归一化，EfficientNet 期望 [0, 255]
 
     # 2. 模型推理
     preds = model.predict(x)

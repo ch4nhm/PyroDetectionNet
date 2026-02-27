@@ -52,8 +52,8 @@ def preprocess_image(image, target_size):
     # 增加 batch 维度
     image_array = np.expand_dims(image_array, axis=0)
     
-    # 归一化 (0-255 -> 0-1)
-    image_array = image_array / 255.0
+    # 移除归一化，EfficientNet 期望 [0, 255]
+    # image_array = image_array / 255.0
     return image_array
 
 @app.route("/predict", methods=["POST"])
